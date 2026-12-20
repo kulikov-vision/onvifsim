@@ -4,6 +4,7 @@
 #include "core/Quirks.h"
 #include "net/NetUtil.h"
 #include "core/VirtualCamera.h"
+#include "core/Simulator.h"
 #include "media/AudioSource.h"
 #include "media/H264Source.h"
 #include "net/HttpAuth.h"
@@ -92,6 +93,8 @@ struct RtspSession::Private {
     qint64 videoFrames = 0;
     qint64 audioPackets = 0;
     qint64 videoFrameBase = 0;
+    qint64 contentFrameBase = 0;
+    bool contentStartPending = true;
     qint64 audioPacketBase = 0;
     int freezeFrame = -1;
 
@@ -860,6 +863,7 @@ void RtspSession::Private::startPump()
         return;
     // 重新计时，但计数器不清零：elapsed 只用来算「从这次 PLAY 起又该发多少」。
     videoFrameBase = videoFrames;
+    contentStartPending = true;
     audioPacketBase = audioPackets;
     clock.start();
     pump->start();
@@ -888,6 +892,27 @@ void RtspSession::Private::pumpVideo(qint64 elapsedUs)
         return;
     const int frameCount = qMax(1, video->frameCount());
 
+    // All sessions share a monotonic media epoch. Camera order is fixed
+    // for the lifetime of the demo scenario.
+    if (contentStartPending) {
+        static const QElapsedTimer mediaClock = [] {
+            QElapsedTimer timer;
+            timer.start();
+            return timer;
+        }();
+        qint64 offset = 0;
+        if (camera && camera->simulator()) {
+            const auto cameras = camera->simulator()->cameras();
+            const auto index = cameras.indexOf(camera);
+            if (index >= 0 && !cameras.isEmpty())
+                offset = video->durationUs() * index / cameras.size();
+        }
+        const qint64 positionUs = mediaClock.nsecsElapsed() / 1000 + offset;
+        contentFrameBase = qint64(double(positionUs) * video->frameRate() / 1000000.0)
+            - qint64(double(elapsedUs) * fps / 1000000.0);
+        contentStartPending = false;
+    }
+
     // 「按真实经过时间本该发到第几帧」，一次补齐。这样即便定时器被别的槽拖慢，
     // 误差也不会一路累加下去。
     const qint64 target = videoFrameBase + qint64(double(elapsedUs) * fps / 1000000.0) + 1;
@@ -895,7 +920,9 @@ void RtspSession::Private::pumpVideo(qint64 elapsedUs)
         videoFrames = target - 1;
 
     while (videoFrames < target) {
-        int index = int(videoFrames % frameCount);
+        int index = int((contentFrameBase + videoFrames - videoFrameBase) % frameCount);
+        if (index < 0)
+            index += frameCount;
         // 冻结：画面内容锁死在某一帧，但时间戳照常往前走 —— 客户端看到的就是
         // 「有码流、有帧率、画面不动」，正是冻结检测要测的场景。
         if (quirks().isEnabled(QuirkId::VideoFreeze)) {
