@@ -73,6 +73,7 @@ public:
     bool start(QString *errorOut = nullptr);
     void stop();
     bool isRunning() const;
+    qint64 mediaElapsedUs() const;
 
     // ---- 场景 ----
     bool loadScenario(const QString &path, QStringList *errors = nullptr);

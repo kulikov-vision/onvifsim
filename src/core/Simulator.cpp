@@ -8,6 +8,7 @@
 #include "net/NetUtil.h"
 
 #include <QtCore/QDir>
+#include <QtCore/QElapsedTimer>
 #include <QtCore/QFileInfo>
 
 namespace onvifsim {
@@ -20,11 +21,13 @@ struct Simulator::Private {
     QList<VirtualCamera *> cameras;
     Quirks globalQuirks;
     bool running = false;
+    QElapsedTimer mediaClock;
     int nextIndex = 0;
 };
 
 Simulator::Simulator(QObject *parent) : QObject(parent), d(new Private)
 {
+    d->mediaClock.start();
     d->logBus = new LogBus(this);
     // 进程内只有一个 Simulator，把它的总线设成全局的，
     // 这样深处的模块不必层层传指针也能记日志。
@@ -219,6 +222,14 @@ bool Simulator::start(QString *errorOut)
     if (d->running)
         return true;
 
+    // A full start establishes the common media epoch. Do not reset it if
+    // individual cameras were already started from the GUI.
+    bool cameraRunning = false;
+    for (const VirtualCamera *cam : d->cameras)
+        cameraRunning |= cam->isRunning();
+    if (!cameraRunning)
+        d->mediaClock.start();
+
     QStringList failures;
 
     // 发现要先于相机起来：VirtualCamera::start() 会发 Hello，
@@ -273,6 +284,11 @@ void Simulator::stop()
 bool Simulator::isRunning() const
 {
     return d->running;
+}
+
+qint64 Simulator::mediaElapsedUs() const
+{
+    return d->mediaClock.nsecsElapsed() / 1000;
 }
 
 bool Simulator::loadScenario(const QString &path, QStringList *errors)

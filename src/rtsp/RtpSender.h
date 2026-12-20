@@ -64,6 +64,7 @@ public:
     void stop();
     bool isRunning() const;
 
+    quint16 nextSequence() const;
     RtpStats stats() const;
     void resetStats();
 

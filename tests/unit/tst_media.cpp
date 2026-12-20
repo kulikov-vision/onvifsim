@@ -74,6 +74,7 @@ private slots:
 
     // ---- 循环与时间戳 ----
     void loopTimestampsNeverWrap();
+    void keyFrameLookupWraps();
 
     // ---- RFC 6184 ----
     void singleNalWhenWithinMtu_data();
@@ -251,6 +252,20 @@ void TestMedia::loopTimestampsNeverWrap()
     QCOMPARE(source.frame(count).ptsUs - source.frame(0).ptsUs, source.durationUs());
     // 负下标也不能取到越界的帧（补发逻辑可能回退）。
     QCOMPARE(source.frame(-count).data, source.frame(0).data);
+}
+
+void TestMedia::keyFrameLookupWraps()
+{
+    H264Source source;
+    QVERIFY(!source.isKeyFrame(0));
+    QVERIFY(source.load(QStringLiteral("360p")));
+    const int count = source.frameCount();
+    QVERIFY(source.isKeyFrame(0));
+    for (int i = 0; i < count; ++i) {
+        QCOMPARE(source.isKeyFrame(i), source.frame(i).keyFrame);
+        QCOMPARE(source.isKeyFrame(i + count), source.isKeyFrame(i));
+        QCOMPARE(source.isKeyFrame(i - count), source.isKeyFrame(i));
+    }
 }
 
 // ------------------------------------------------------------- RFC 6184

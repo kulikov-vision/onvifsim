@@ -40,6 +40,7 @@ public:
 
     // 取第 index 帧（循环取模）。返回的 data 是该帧的全部 NAL（Annex B）。
     EncodedFrame frame(int index) const;
+    bool isKeyFrame(int index) const;
     // 把一帧拆成 NAL 列表（去起始码）。
     static QVector<QByteArray> splitNalUnits(const QByteArray &annexB);
 

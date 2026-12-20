@@ -560,6 +560,17 @@ EncodedFrame H264Source::frame(int index) const
     return out;
 }
 
+bool H264Source::isKeyFrame(int index) const
+{
+    if (!d->loaded || d->frames.isEmpty())
+        return false;
+    const int count = d->frames.size();
+    int wrapped = index % count;
+    if (wrapped < 0)
+        wrapped += count;
+    return d->frames.at(wrapped).keyFrame;
+}
+
 QVector<QByteArray> H264Source::splitNalUnits(const QByteArray &annexB)
 {
     QVector<QByteArray> out;

@@ -8,6 +8,7 @@
 
 #include "core/CameraModel.h"
 #include "core/Scenario.h"
+#include "core/Simulator.h"
 
 #include <QtTest/QtTest>
 
@@ -22,10 +23,28 @@ private slots:
     void customisedModelRoundTrips();
     void scenarioRoundTrips();
     void portsOutOfRangeAreRejected();
+    void mediaClockRestartsWithSimulator();
 
 private:
     static void compareProfiles(const MediaProfile &a, const MediaProfile &b);
 };
+
+void TestModel::mediaClockRestartsWithSimulator()
+{
+    Simulator simulator;
+    SimulatorConfig config;
+    config.discoveryEnabled = false;
+    config.controlApiEnabled = false;
+    simulator.setConfig(config);
+    QVERIFY(simulator.start());
+    const qint64 first = simulator.mediaElapsedUs();
+    QTest::qWait(50);
+    QVERIFY(simulator.mediaElapsedUs() > first);
+    simulator.stop();
+    QVERIFY(simulator.start());
+    QVERIFY(simulator.mediaElapsedUs() < 50000);
+    simulator.stop();
+}
 
 void TestModel::compareProfiles(const MediaProfile &a, const MediaProfile &b)
 {

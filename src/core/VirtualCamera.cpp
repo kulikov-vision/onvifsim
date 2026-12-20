@@ -6,6 +6,7 @@
 #include "events/EventEngine.h"
 #include "events/SubscriptionManager.h"
 #include "imaging/ImagingState.h"
+#include "media/H264Source.h"
 #include "net/HttpServer.h"
 #include "net/NetUtil.h"
 #include "ptz/PtzState.h"
@@ -460,6 +461,29 @@ bool VirtualCamera::start(QString *errorOut)
 {
     if (d->running)
         return true;
+
+    // Warm the shared cache before accepting RTSP connections.
+    H264Source clip;
+    int externalFrameCount = 0;
+    double externalFps = 0.0;
+    const auto builtins = H264Source::builtinAssets();
+    for (const MediaProfile &profile : d->model.profiles) {
+        QString clipError;
+        if (!clip.load(profile.mediaAsset, &clipError)) {
+            logBus()->warning(logcat::Core, id(), clipError);
+            continue;
+        }
+        if (builtins.contains(profile.mediaAsset))
+            continue;
+        if (externalFrameCount == 0) {
+            externalFrameCount = clip.frameCount();
+            externalFps = clip.frameRate();
+        } else if (externalFrameCount != clip.frameCount()
+                   || qAbs(externalFps - clip.frameRate()) > 0.000001) {
+            logBus()->warning(logcat::Core, id(),
+                QStringLiteral("External video assets have different frame counts or frame rates; synchronized playback is not guaranteed"));
+        }
+    }
 
     QString error;
     if (!d->http->listen(d->model.bindAddress, d->model.httpPort, &error)) {

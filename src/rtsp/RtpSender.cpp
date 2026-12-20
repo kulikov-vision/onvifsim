@@ -444,6 +444,11 @@ void RtpSender::feedRtcp(const QByteArray &packet)
         emit receiverReport(lossPercent, jitter);
 }
 
+quint16 RtpSender::nextSequence() const
+{
+    return d->sequence;
+}
+
 RtpStats RtpSender::stats() const
 {
     return d->stats;

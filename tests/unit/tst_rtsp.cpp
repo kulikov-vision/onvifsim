@@ -5,6 +5,7 @@
 #include "media/MediaTypes.h"
 #include "rtsp/RtpPacket_p.h"
 #include "rtsp/RtpReceiver.h"
+#include "rtsp/RtpSender.h"
 #include "rtsp/RtspInternal_p.h"
 #include "rtsp/RtspTypes.h"
 #include "rtsp/Sdp.h"
@@ -108,6 +109,7 @@ private slots:
 
     // ---- RTP 包头 ----
     void rtpHeaderRoundTrip();
+    void senderNextSequenceAfterResume();
     void rtpHeaderRejectsBadVersion();
     void rtpHeaderSkipsCsrcAndExtension();
     void rtpHeaderStripsPadding();
@@ -602,6 +604,21 @@ void TestRtsp::sdpSpsPpsInbandOnly()
 // ---------------------------------------------------------------------------
 // RTP 包头
 // ---------------------------------------------------------------------------
+
+void TestRtsp::senderNextSequenceAfterResume()
+{
+    RtpSender sender;
+    const quint16 first = sender.nextSequence();
+    sender.start();
+    sender.sendPacket(QByteArray("test"), 0, true);
+    sender.stop();
+    QCOMPARE(sender.nextSequence(), quint16(first + 1));
+    sender.start();
+    QCOMPARE(sender.nextSequence(), quint16(first + 1));
+    sender.sendPacket(QByteArray("test"), 3600, true);
+    QCOMPARE(sender.nextSequence(), quint16(first + 2));
+    sender.stop();
+}
 
 void TestRtsp::rtpHeaderRoundTrip()
 {

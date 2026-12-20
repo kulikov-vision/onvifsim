@@ -93,8 +93,9 @@ struct RtspSession::Private {
     qint64 videoFrames = 0;
     qint64 audioPackets = 0;
     qint64 videoFrameBase = 0;
+    qint64 contentOffsetUs = 0;
     qint64 contentFrameBase = 0;
-    bool contentStartPending = true;
+    qint64 nextContentFrame = 0;
     bool waitingForIdr = true;
     qint64 audioPacketBase = 0;
     int freezeFrame = -1;
@@ -149,6 +150,7 @@ struct RtspSession::Private {
     void pumpVideo(qint64 elapsedUs);
     void pumpAudio(qint64 elapsedUs);
     double effectiveFps() const;
+    quint32 videoTimestamp() const;
     void finish();
 };
 
@@ -446,6 +448,7 @@ void RtspSession::Private::ensureVideoSource(const MediaProfile &profile)
     if (video && video->isLoaded() && video->assetName() == asset)
         return;
     delete video;
+    freezeFrame = -1;
     video = new H264Source;
     QString error;
     if (!video->load(asset, &error)) {
@@ -783,14 +786,21 @@ RtspResponse RtspSession::Private::handlePlay(const RtspRequest &request)
     if (!base.endsWith(QLatin1Char('/')))
         base += QLatin1Char('/');
 
+    const bool newPlay = !pump->isActive();
     for (RtspTrack &track : tracks) {
         track.playing = true;
         if (!track.sender)
             continue;
         track.sender->start();
-        rtpInfo.append("url=" + (base + QStringLiteral("trackID=%1").arg(track.index)).toUtf8()
-                       + ";seq=" + QByteArray::number(track.sender->stats().lastSequence)
-                       + ";rtptime=0");
+        // An already active PLAY has no new start position to announce.
+        if (newPlay) {
+            const quint32 timestamp = track.kind == RtspTrackKind::Video
+                ? videoTimestamp()
+                : quint32(audio ? audioPackets * audio->samplesPerPacket() : 0);
+            rtpInfo.append("url=" + (base + QStringLiteral("trackID=%1").arg(track.index)).toUtf8()
+                           + ";seq=" + QByteArray::number(track.sender->nextSequence())
+                           + ";rtptime=" + QByteArray::number(timestamp));
+        }
     }
 
     startPump();
@@ -858,16 +868,34 @@ double RtspSession::Private::effectiveFps() const
     return 15.0;
 }
 
+quint32 RtspSession::Private::videoTimestamp() const
+{
+    const double fps = effectiveFps();
+    return fps > 0.0 ? quint32(qint64(double(videoFrames) * 90000.0 / fps)) : 0;
+}
+
 void RtspSession::Private::startPump()
 {
     if (pump->isActive())
         return;
     // 重新计时，但计数器不清零：elapsed 只用来算「从这次 PLAY 起又该发多少」。
     videoFrameBase = videoFrames;
-    contentStartPending = true;
     waitingForIdr = true;
     audioPacketBase = audioPackets;
     clock.start();
+    contentOffsetUs = 0;
+    qint64 positionUs = 0;
+    if (video && camera && camera->simulator()) {
+        const auto *sim = camera->simulator();
+        const auto cameras = sim->cameras();
+        const auto index = cameras.indexOf(camera);
+        contentOffsetUs = index >= 0
+            ? video->durationUs() * index / cameras.size() : 0;
+        positionUs = sim->mediaElapsedUs() + contentOffsetUs;
+    }
+    const double sourceFps = video ? video->frameRate() : 0.0;
+    contentFrameBase = qint64(double(positionUs) * sourceFps / 1000000.0);
+    nextContentFrame = contentFrameBase;
     pump->start();
 }
 
@@ -894,57 +922,51 @@ void RtspSession::Private::pumpVideo(qint64 elapsedUs)
         return;
     const int frameCount = qMax(1, video->frameCount());
 
-    // All sessions share a monotonic media epoch. Camera order is fixed
-    // for the lifetime of the demo scenario.
-    if (contentStartPending) {
-        static const QElapsedTimer mediaClock = [] {
-            QElapsedTimer timer;
-            timer.start();
-            return timer;
-        }();
-        qint64 offset = 0;
-        if (camera && camera->simulator()) {
-            const auto cameras = camera->simulator()->cameras();
-            const auto index = cameras.indexOf(camera);
-            if (index >= 0 && !cameras.isEmpty())
-                offset = video->durationUs() * index / cameras.size();
-        }
-        const qint64 positionUs = mediaClock.nsecsElapsed() / 1000 + offset;
-        contentFrameBase = qint64(double(positionUs) * video->frameRate() / 1000000.0)
-            - qint64(double(elapsedUs) * fps / 1000000.0);
-        contentStartPending = false;
-    }
-
-    // 「按真实经过时间本该发到第几帧」，一次补齐。这样即便定时器被别的槽拖慢，
-    // 误差也不会一路累加下去。
-    const qint64 target = videoFrameBase + qint64(double(elapsedUs) * fps / 1000000.0) + 1;
-    if (target - videoFrames > kMaxCatchupFrames) {
-        videoFrames = target - 1;
+    // Every normal stream reads the same simulator clock on every tick.
+    // Only the intentional FPS quirk uses the session's local playback pace.
+    const qint64 positionUs = camera && camera->simulator()
+        ? camera->simulator()->mediaElapsedUs() + contentOffsetUs : elapsedUs;
+    const qint64 target = quirks().isEnabled(QuirkId::VideoFpsChange)
+        ? contentFrameBase + qint64(double(elapsedUs) * fps / 1000000.0) + 1
+        : qint64(double(positionUs) * fps / 1000000.0) + 1;
+    if (target - nextContentFrame > kMaxCatchupFrames) {
+        // Keep the RTP timestamp announced in PLAY until the first packet.
+        if (videoFrames != videoFrameBase)
+            videoFrames += target - 1 - nextContentFrame;
+        nextContentFrame = target - 1;
         waitingForIdr = true;
     }
 
-    while (videoFrames < target) {
-        int index = int((contentFrameBase + videoFrames - videoFrameBase) % frameCount);
-        if (index < 0)
-            index += frameCount;
-        // Join the live timeline only at an independently decodable frame.
-        if (waitingForIdr) {
-            if (!video->frame(index).keyFrame) {
-                ++videoFrames;
-                continue;
-            }
-            waitingForIdr = false;
-        }
-        // 冻结：画面内容锁死在某一帧，但时间戳照常往前走 —— 客户端看到的就是
-        // 「有码流、有帧率、画面不动」，正是冻结检测要测的场景。
+    while (nextContentFrame < target) {
+        int index = int(nextContentFrame++ % frameCount);
         if (quirks().isEnabled(QuirkId::VideoFreeze)) {
-            if (freezeFrame < 0)
-                freezeFrame = index;
-            index = freezeFrame;
+            // Repeating an IDR gives a decodable frozen image, including
+            // after PAUSE/PLAY or a catch-up discontinuity.
+            if (freezeFrame < 0) {
+                for (int i = 0; i < frameCount; ++i) {
+                    const int candidate = (index - i + frameCount) % frameCount;
+                    if (video->isKeyFrame(candidate)) {
+                        freezeFrame = candidate;
+                        break;
+                    }
+                }
+            }
+            if (freezeFrame >= 0)
+                index = freezeFrame;
+        } else if (freezeFrame >= 0) {
+            freezeFrame = -1;
+            waitingForIdr = true;
         }
 
+        if (waitingForIdr && !video->isKeyFrame(index)) {
+            if (videoFrames != videoFrameBase)
+                ++videoFrames;
+            continue;
+        }
+
+        waitingForIdr = false;
         const EncodedFrame frame = video->frame(index);
-        const quint32 timestamp = quint32(qint64(double(videoFrames) * 90000.0 / fps));
+        const quint32 timestamp = videoTimestamp();
 
         const QString placement = quirks().isEnabled(QuirkId::SpsPpsPlacement)
             ? quirks().choice(QuirkId::SpsPpsPlacement, QStringLiteral("both"))
