@@ -2,6 +2,10 @@
 
 #include <QtCore/QFile>
 #include <QtCore/QStringList>
+#include <QtCore/QHash>
+#include <QtCore/QMutex>
+#include <QtCore/QMutexLocker>
+#include <QtCore/QFileInfo>
 
 #include <cmath>
 
@@ -374,6 +378,19 @@ bool H264Source::load(const QString &asset, QString *errorOut)
         return false;
     }
 
+    // Cache parsed assets for the process lifetime. Qt containers share their
+    // backing storage on copy; each source retains its own metadata.
+    static QMutex cacheMutex;
+    static QHash<QString, Private> cache;
+    const QString key = builtin.isEmpty() ? QFileInfo(path).absoluteFilePath() : path;
+    QMutexLocker lock(&cacheMutex);
+    const auto cached = cache.constFind(key);
+    if (cached != cache.constEnd()) {
+        *d = cached.value();
+        d->assetName = asset;
+        return true;
+    }
+
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly)) {
         if (errorOut)
@@ -453,6 +470,7 @@ bool H264Source::load(const QString &asset, QString *errorOut)
     d->width = info.width;
     d->height = info.height;
     d->frameRate = info.frameRate > 0.0 ? info.frameRate : kFallbackFrameRate;
+    cache.insert(key, *d);
     return true;
 }
 
